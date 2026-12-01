@@ -1,4 +1,5 @@
 import { ImageResponse } from "next/og";
+import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
 import { getListings, getPopularIds } from "@/lib/data";
 import { OgMark, headingFont } from "@/lib/og";
@@ -11,7 +12,7 @@ const H = 1800;
 const CX = W / 2;
 const CY = 980;
 const AVATAR = 116;
-const PER_QUADRANT = 12; // four columns by three rows
+const SHOWN = 44;
 const INK = "#0e1012";
 const GREEN = "#12a150";
 
@@ -48,57 +49,82 @@ async function avatar(url?: string) {
   }
 }
 
+/** Clicks and saves per listing id. Needs the secret key, since visitors can't read click data. */
+async function popularity(): Promise<Map<string, number> | null> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
+  if (!url || !secret) return null;
+  const db = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
+  const [clicks, saves] = await Promise.all([
+    db.from("clicks").select("listing_id").not("listing_id", "is", null).limit(20000),
+    db.from("saves").select("listing_id").limit(20000),
+  ]);
+  if (clicks.error) return null;
+  const counts = new Map<string, number>();
+  for (const row of [...(clicks.data ?? []), ...(saves.data ?? [])]) counts.set(row.listing_id, (counts.get(row.listing_id) ?? 0) + 1);
+  return counts;
+}
+
 /**
- * A shareable map of tipsters and tools: who hands you picks and who hands you data, free at the bottom and paid at the top.
- * Positions come from each listing's type and price, never from opinion or claimed results.
+ * A shareable map of listings: how popular each is with Grinners visitors (across) against what it costs (up).
+ * Positions come from click counts and the listing's price, never from opinion or claimed results.
  */
 export async function GET() {
-  const [all, popularTools, popularTipsters] = await Promise.all([getListings(), getPopularIds("tool"), getPopularIds("tipster")]);
-  const popular = [...popularTools, ...popularTipsters];
-  const rank = (l: Listing) => {
-    const clicks = l.id ? popular.indexOf(l.id) : -1;
-    return (l.certified ? 0 : 1000) + (l.logoUrl ? 0 : 500) + (clicks >= 0 ? clicks : 100) + hash(l.slug, 1);
+  const [all, counts, popularTools, popularTipsters] = await Promise.all([getListings(), popularity(), getPopularIds("tool"), getPopularIds("tipster")]);
+  // Without the secret key, fall back to the public "most clicked" order so the map still draws.
+  const fallback = [...popularTools, ...popularTipsters];
+  const score = (l: Listing) => {
+    if (counts) return counts.get(l.id ?? "") ?? 0;
+    const place = l.id ? fallback.indexOf(l.id) : -1;
+    return place >= 0 ? fallback.length - place : 0;
   };
 
-  const quadrants: Record<string, Listing[]> = { tl: [], tr: [], bl: [], br: [] };
-  for (const l of all) {
-    const tool = l.types.includes("tool");
-    const tipster = l.types.includes("tipster");
-    if (!tool && !tipster) continue;
-    quadrants[`${l.pricing === "free" ? "b" : "t"}${tool ? "r" : "l"}`].push(l);
-  }
+  const chosen = all
+    .filter((l) => score(l) > 0)
+    .sort((a, b) => score(b) - score(a) || Number(Boolean(b.logoUrl)) - Number(Boolean(a.logoUrl)) || a.slug.localeCompare(b.slug))
+    .slice(0, SHOWN);
+  const logs = chosen.map((l) => Math.log(score(l)));
+  const low = Math.min(...logs);
+  const span = Math.max(...logs) - low || 1;
 
-  const box = {
-    tl: { x0: 110, x1: CX - 40, y0: 330, y1: CY - 60 },
-    tr: { x0: CX + 40, x1: W - 110, y0: 330, y1: CY - 60 },
-    bl: { x0: 110, x1: CX - 40, y0: CY + 60, y1: H - 190 },
-    br: { x0: CX + 40, x1: W - 110, y0: CY + 60, y1: H - 190 },
-  };
+  // Price sets the band: free below the line, part-paid just above it, paid-only at the top.
+  const band = { free: [CY + 130, H - 250], freemium: [600, CY - 110], paid: [345, 520] } as const;
+  const LEFT = 150;
+  const RIGHT = W - 150;
+  const spots: (Spot & { tx: number; lo: number; hi: number })[] = chosen.map((listing) => {
+    const [lo, hi] = band[listing.pricing];
+    const tx = LEFT + ((Math.log(score(listing)) - low) / span) * (RIGHT - LEFT);
+    return { listing, label: label(listing), tx, lo, hi, x: tx + (hash(listing.slug, 4) - 0.5) * 30, y: lo + hash(listing.slug, 5) * (hi - lo) };
+  });
 
-  const spots: Spot[] = [];
-  for (const key of Object.keys(quadrants) as (keyof typeof box)[]) {
-    const chosen = quadrants[key].sort((a, b) => rank(a) - rank(b)).slice(0, PER_QUADRANT);
-    // Higher rows hold the paid-only listings; within a row, pure tools sit further right and pure tipsters further left.
-    const price = (l: Listing) => (l.pricing === "paid" ? 0 : l.pricing === "freemium" ? 1 : 2);
-    const lean = (l: Listing) => (l.types.includes("tool") ? 1 : 0) - (l.types.includes("tipster") ? 1 : 0);
-    chosen.sort((a, b) => price(a) - price(b) || hash(a.slug, 2) - hash(b.slug, 2));
-    const { x0, x1, y0, y1 } = box[key];
-    const cols = 4;
-    const rows = Math.max(1, Math.ceil(chosen.length / cols));
-    const cw = (x1 - x0) / cols;
-    const rh = (y1 - y0) / 3;
-    for (let r = 0; r < rows; r++) {
-      const row = chosen.slice(r * cols, r * cols + cols).sort((a, b) => lean(a) - lean(b) || hash(a.slug, 3) - hash(b.slug, 3));
-      // Offset every second row so the names below one avatar don't run into the next.
-      const shift = r % 2 ? cw * 0.22 : -cw * 0.12;
-      row.forEach((listing, c) => {
-        spots.push({
-          listing,
-          label: label(listing),
-          x: x0 + (c + 0.5) * cw + shift + (hash(listing.slug, 4) - 0.5) * cw * 0.1,
-          y: y0 + (r + 0.42) * rh + (hash(listing.slug, 5) - 0.5) * rh * 0.22,
-        });
-      });
+  // Nudge overlapping logos apart, mostly up and down so the across position stays true to the data.
+  const SX = 178;
+  const SY = 172;
+  for (let step = 0; step < 400; step++) {
+    for (let i = 0; i < spots.length; i++) {
+      for (let j = i + 1; j < spots.length; j++) {
+        const a = spots[i];
+        const b = spots[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const ox = SX - Math.abs(dx);
+        const oy = SY - Math.abs(dy);
+        if (ox <= 0 || oy <= 0) continue;
+        if (oy / SY < (ox / SX) * 1.6) {
+          const push = (oy / 2) * 0.5 * (dy >= 0 ? 1 : -1);
+          a.y -= push;
+          b.y += push;
+        } else {
+          const push = (ox / 2) * 0.5 * (dx >= 0 ? 1 : -1);
+          a.x -= push;
+          b.x += push;
+        }
+      }
+    }
+    for (const s of spots) {
+      s.x += (s.tx - s.x) * 0.04;
+      s.x = Math.min(RIGHT, Math.max(LEFT, s.x));
+      s.y = Math.min(s.hi, Math.max(s.lo, s.y));
     }
   }
   await Promise.all(spots.map(async (s) => void (s.image = await avatar(s.listing.logoUrl))));
@@ -110,7 +136,7 @@ export async function GET() {
     (
       <div style={{ width: "100%", height: "100%", display: "flex", position: "relative", backgroundColor: "#ffffff", color: INK }}>
         <div style={{ position: "absolute", left: 80, top: 70, display: "flex", fontFamily: "Archivo", fontSize: 92, letterSpacing: -3, lineHeight: 1 }}>The Grinners Map</div>
-        <div style={{ position: "absolute", left: 84, top: 180, display: "flex", fontSize: 34, color: "#5b6570" }}>Tipsters and tools worth knowing, by what they give you and what they cost.</div>
+        <div style={{ position: "absolute", left: 84, top: 180, display: "flex", fontSize: 34, color: "#5b6570" }}>What Grinners visitors click most, and what each one costs.</div>
         <div style={{ position: "absolute", right: 80, top: 70, display: "flex" }}>
           <OgMark size={120} />
         </div>
@@ -123,13 +149,13 @@ export async function GET() {
 
         <div style={{ ...axis, left: CX + 26, top: 262 }}>Paid</div>
         <div style={{ ...axis, left: CX + 26, top: H - 178 }}>Free</div>
-        <div style={{ ...axis, left: 84, top: CY - 62 }}>Hands you the picks</div>
-        <div style={{ ...axis, right: 84, top: CY - 62 }}>Hands you the data</div>
+        <div style={{ ...axis, left: 84, top: CY + 14 }}>Hidden gem</div>
+        <div style={{ ...axis, right: 84, top: CY + 14 }}>Crowd favourite</div>
 
-        <div style={{ ...corner, left: 84, top: 268 }}>PREMIUM PICKS</div>
-        <div style={{ ...corner, right: 84, top: 268 }}>THE PRO TOOLKIT</div>
-        <div style={{ ...corner, left: 84, top: H - 172 }}>FREE TIPS, NO CATCH</div>
-        <div style={{ ...corner, right: 84, top: H - 172 }}>FREE DATA GOLD</div>
+        <div style={{ ...corner, left: 84, top: 268 }}>PREMIUM HIDDEN GEMS</div>
+        <div style={{ ...corner, right: 84, top: 268 }}>PAID AND POPULAR</div>
+        <div style={{ ...corner, left: 84, top: H - 172 }}>FREE HIDDEN GEMS</div>
+        <div style={{ ...corner, right: 84, top: H - 172 }}>FREE CROWD FAVOURITES</div>
 
         {spots.map((s) => (
           <div key={s.listing.slug} style={{ position: "absolute", left: s.x - 120, top: s.y - AVATAR / 2, width: 240, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
@@ -146,7 +172,7 @@ export async function GET() {
         ))}
 
         <div style={{ position: "absolute", left: 84, bottom: 44, display: "flex", fontSize: 24, color: "#5b6570" }}>
-          Placed by listing type and price, not by results. Green ring = Certified Grinner. 18+ only.
+          Across: clicks from Grinners visitors. Up: price. Not a ranking of results. Green ring = Certified Grinner. 18+ only.
         </div>
         <div style={{ position: "absolute", right: 84, bottom: 40, display: "flex", fontFamily: "Archivo", fontSize: 30, color: GREEN }}>grinnershq.com</div>
       </div>
