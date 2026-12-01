@@ -10,8 +10,8 @@ export const dynamic = "force-dynamic";
 const W = 2048;
 const H = 1800;
 const CX = W / 2;
-const CY = 980;
-const AVATAR = 116;
+const CY = 1040;
+const AVATAR = 100;
 const SHOWN = 40;
 const INK = "#0e1012";
 const GREEN = "#12a150";
@@ -88,7 +88,7 @@ export async function GET() {
   const span = Math.max(...logs) - low || 1;
 
   // Price sets the band: free below the line, part-paid just above it, paid-only at the top.
-  const band = { free: [CY + 135, H - 300], freemium: [540, CY - 120], paid: [390, 600] } as const;
+  const band = { free: [CY + 125, H - 290], freemium: [520, CY - 115], paid: [380, 640] } as const;
   const LEFT = 150;
   const RIGHT = W - 150;
   // Across position: half from the click count itself (log scale, so one runaway leader doesn't flatten the rest)
@@ -103,9 +103,9 @@ export async function GET() {
   });
 
   // Nudge overlapping logos apart, mostly up and down so the across position stays true to the data.
-  const SX = 172;
-  const SY = 158;
-  for (let step = 0; step < 600; step++) {
+  const SX = 152;
+  const SY = 142;
+  for (let step = 0; step < 900; step++) {
     for (let i = 0; i < spots.length; i++) {
       for (let j = i + 1; j < spots.length; j++) {
         const a = spots[i];
@@ -127,7 +127,7 @@ export async function GET() {
       }
     }
     for (const s of spots) {
-      if (step < 450) s.x += (s.tx - s.x) * 0.015; // the last passes only separate, so no two logos end up stacked
+      if (step < 650) s.x += (s.tx - s.x) * 0.015; // the last passes only separate, so no two logos end up stacked
       s.x = Math.min(RIGHT, Math.max(LEFT, s.x));
       s.y = Math.min(s.hi, Math.max(s.lo, s.y));
     }
@@ -168,11 +168,11 @@ export async function GET() {
               // eslint-disable-next-line @next/next/no-img-element
               <img src={s.image} width={AVATAR} height={AVATAR} alt="" style={{ borderRadius: AVATAR, border: `4px solid ${s.listing.certified ? GREEN : INK}` }} />
             ) : (
-              <div style={{ width: AVATAR, height: AVATAR, borderRadius: AVATAR, border: `4px solid ${s.listing.certified ? GREEN : INK}`, backgroundColor: INK, color: "#ffffff", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "Archivo", fontSize: 40 }}>
+              <div style={{ width: AVATAR, height: AVATAR, borderRadius: AVATAR, border: `4px solid ${s.listing.certified ? GREEN : INK}`, backgroundColor: INK, color: "#ffffff", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "Archivo", fontSize: 34 }}>
                 {s.listing.initials}
               </div>
             )}
-            <div style={{ display: "flex", fontFamily: "Archivo", fontSize: 19, backgroundColor: "#ffffff", padding: "0 6px" }}>{s.label}</div>
+            <div style={{ display: "flex", fontFamily: "Archivo", fontSize: 18, backgroundColor: "#ffffff", padding: "0 6px" }}>{s.label}</div>
           </div>
         ))}
 
