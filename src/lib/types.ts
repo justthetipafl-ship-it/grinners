@@ -40,6 +40,8 @@ export type Listing = {
   addedAt?: string;
   /** Database id. Only used to match click rankings; never shown. */
   id?: string;
+  /** X follower count, refreshed by hand now and then. Only used to place listings on the shareable map. */
+  followers?: number;
   /** Extra screenshots shown on the profile. */
   gallery?: string[];
 };

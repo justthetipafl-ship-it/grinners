@@ -1,7 +1,6 @@
 import { ImageResponse } from "next/og";
-import { createClient } from "@supabase/supabase-js";
 import sharp from "sharp";
-import { getListings, getPopularIds } from "@/lib/data";
+import { getListings } from "@/lib/data";
 import { OgMark, headingFont } from "@/lib/og";
 import type { Listing } from "@/lib/types";
 
@@ -49,40 +48,22 @@ async function avatar(url?: string) {
   }
 }
 
-/** Clicks and saves per listing id. Needs the secret key, since visitors can't read click data. */
-async function popularity(): Promise<Map<string, number> | null> {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
-  const secret = process.env.SUPABASE_SECRET_KEY?.trim();
-  if (!url || !secret) return null;
-  const db = createClient(url, secret, { auth: { persistSession: false, autoRefreshToken: false } });
-  const [clicks, saves] = await Promise.all([
-    db.from("clicks").select("listing_id").not("listing_id", "is", null).limit(20000),
-    db.from("saves").select("listing_id").limit(20000),
-  ]);
-  if (clicks.error) return null;
-  const counts = new Map<string, number>();
-  for (const row of [...(clicks.data ?? []), ...(saves.data ?? [])]) counts.set(row.listing_id, (counts.get(row.listing_id) ?? 0) + 1);
-  return counts;
-}
-
 /**
- * A shareable map of listings: how popular each is with Grinners visitors (across) against what it costs (up).
- * Positions come from click counts and the listing's price, never from opinion or claimed results.
+ * A shareable map of listings: how big each one's X following is (across) against what it costs (up).
+ * Positions come from follower counts and the listing's price, never from opinion or claimed results.
  */
 export async function GET() {
-  const [all, counts, popularTools, popularTipsters] = await Promise.all([getListings(), popularity(), getPopularIds("tool"), getPopularIds("tipster")]);
-  // Without the secret key, fall back to the public "most clicked" order so the map still draws.
-  const fallback = [...popularTools, ...popularTipsters];
-  const score = (l: Listing) => {
-    if (counts) return counts.get(l.id ?? "") ?? 0;
-    const place = l.id ? fallback.indexOf(l.id) : -1;
-    return place >= 0 ? fallback.length - place : 0;
-  };
+  const all = await getListings();
+  const score = (l: Listing) => l.followers ?? 0;
+  const eligible = all.filter((l) => score(l) > 0 && l.logoUrl);
 
-  const chosen = all
-    .filter((l) => score(l) > 0)
-    .sort((a, b) => score(b) - score(a) || Number(Boolean(b.logoUrl)) - Number(Boolean(a.logoUrl)) || a.slug.localeCompare(b.slug))
-    .slice(0, SHOWN);
+  // Certified Grinners always make the map. The rest are sampled evenly from biggest to smallest following,
+  // so the picture shows the whole range and not just the largest accounts.
+  const certified = eligible.filter((l) => l.certified).slice(0, SHOWN);
+  const others = eligible.filter((l) => !l.certified).sort((a, b) => score(b) - score(a) || a.slug.localeCompare(b.slug));
+  const room = Math.max(0, SHOWN - certified.length);
+  const sampled = others.length <= room ? others : Array.from({ length: room }, (_, i) => others[Math.round((i * (others.length - 1)) / Math.max(1, room - 1))]);
+  const chosen = [...new Set([...certified, ...sampled])];
   const logs = chosen.map((l) => Math.log(score(l)));
   const low = Math.min(...logs);
   const span = Math.max(...logs) - low || 1;
@@ -91,14 +72,14 @@ export async function GET() {
   const band = { free: [CY + 125, H - 290], freemium: [520, CY - 115], paid: [380, 640] } as const;
   const LEFT = 150;
   const RIGHT = W - 150;
-  // Across position: mostly the listing's place in the click order, which spreads out the many listings with
-  // similar counts, plus a share of the count itself (log scale) so a clear leader still stands apart.
+  // Across position: mostly the follower count itself on a log scale, since followings run from hundreds to
+  // hundreds of thousands, blended with the listing's place in the order so similar-sized accounts don't stack.
   const order = [...chosen].sort((a, b) => score(a) - score(b) || hash(a.slug, 6) - hash(b.slug, 6));
   const spots: (Spot & { tx: number; lo: number; hi: number })[] = chosen.map((listing) => {
     const [lo, hi] = band[listing.pricing];
     const byCount = (Math.log(score(listing)) - low) / span;
     const byPlace = order.indexOf(listing) / Math.max(1, order.length - 1);
-    const tx = LEFT + (0.3 * byCount + 0.7 * byPlace) * (RIGHT - LEFT);
+    const tx = LEFT + (0.6 * byCount + 0.4 * byPlace) * (RIGHT - LEFT);
     return { listing, label: label(listing), tx, lo, hi, x: tx, y: lo + hash(listing.slug, 5) * (hi - lo) };
   });
 
@@ -141,7 +122,7 @@ export async function GET() {
     (
       <div style={{ width: "100%", height: "100%", display: "flex", position: "relative", backgroundColor: "#ffffff", color: INK }}>
         <div style={{ position: "absolute", left: 80, top: 70, display: "flex", fontFamily: "Archivo", fontSize: 92, letterSpacing: -3, lineHeight: 1 }}>The Grinners Map</div>
-        <div style={{ position: "absolute", left: 84, top: 180, display: "flex", fontSize: 34, color: "#5b6570" }}>What Grinners visitors click most, and what each one costs.</div>
+        <div style={{ position: "absolute", left: 84, top: 180, display: "flex", fontSize: 34, color: "#5b6570" }}>How big their following is, and what they cost.</div>
         <div style={{ position: "absolute", right: 80, top: 70, display: "flex" }}>
           <OgMark size={120} />
         </div>
@@ -154,13 +135,13 @@ export async function GET() {
 
         <div style={{ ...axis, left: CX + 26, top: 262 }}>Paid</div>
         <div style={{ ...axis, left: CX + 26, top: H - 178 }}>Free</div>
-        <div style={{ ...axis, left: 84, top: CY + 14 }}>Hidden gem</div>
-        <div style={{ ...axis, right: 84, top: CY + 14 }}>Crowd favourite</div>
+        <div style={{ ...axis, left: 84, top: CY + 14 }}>Smaller following</div>
+        <div style={{ ...axis, right: 84, top: CY + 14 }}>Bigger following</div>
 
-        <div style={{ ...corner, left: 84, top: 268 }}>PREMIUM HIDDEN GEMS</div>
-        <div style={{ ...corner, right: 84, top: 268 }}>PAID AND POPULAR</div>
+        <div style={{ ...corner, left: 84, top: 268 }}>PREMIUM, UNDER THE RADAR</div>
+        <div style={{ ...corner, right: 84, top: 268 }}>PAID BIG NAMES</div>
         <div style={{ ...corner, left: 84, top: H - 172 }}>FREE HIDDEN GEMS</div>
-        <div style={{ ...corner, right: 84, top: H - 172 }}>FREE CROWD FAVOURITES</div>
+        <div style={{ ...corner, right: 84, top: H - 172 }}>FREE AND FAMOUS</div>
 
         {spots.map((s) => (
           <div key={s.listing.slug} style={{ position: "absolute", left: s.x - 120, top: s.y - AVATAR / 2, width: 240, display: "flex", flexDirection: "column", alignItems: "center", gap: 8 }}>
@@ -177,7 +158,7 @@ export async function GET() {
         ))}
 
         <div style={{ position: "absolute", left: 84, bottom: 44, display: "flex", fontSize: 24, color: "#5b6570" }}>
-          Across: clicks from Grinners visitors. Up: price. Not a ranking of results. Green ring = Certified Grinner. 18+ only.
+          Across: followers on X. Up: price. Not a ranking of results. Green ring = Certified Grinner. 18+ only.
         </div>
         <div style={{ position: "absolute", right: 84, bottom: 40, display: "flex", fontFamily: "Archivo", fontSize: 30, color: GREEN }}>grinnershq.com</div>
       </div>

@@ -90,6 +90,7 @@ function toListing(row: any): Listing {
     addedAt: row.created_at ?? undefined,
     certified: row.attributes?.certified === true || undefined,
     deal: activeDeal(row.attributes?.deal),
+    followers: typeof row.attributes?.x_followers === "number" ? row.attributes.x_followers : undefined,
     gallery: Array.isArray(row.attributes?.gallery) && row.attributes.gallery.length ? row.attributes.gallery.map(String) : undefined,
   };
 }
