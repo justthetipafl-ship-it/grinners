@@ -445,8 +445,8 @@ export async function GET(request: Request) {
             color: "#5b6570",
           }}
         >
-          Across: followers on X, with rough guide marks. Up: three price
-          groups, not a dollar scale. Green ring = Certified Grinner. 18+ only.
+          Across: X followers (approximate). Up: price group, not a dollar
+          scale. Green ring = Certified Grinner. 18+.
         </div>
         <div
           style={{
