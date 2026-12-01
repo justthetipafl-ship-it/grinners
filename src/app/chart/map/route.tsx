@@ -91,14 +91,14 @@ export async function GET() {
   const band = { free: [CY + 125, H - 290], freemium: [520, CY - 115], paid: [380, 640] } as const;
   const LEFT = 150;
   const RIGHT = W - 150;
-  // Across position: half from the click count itself (log scale, so one runaway leader doesn't flatten the rest)
-  // and half from the listing's place in the order, which spreads out the many listings with similar counts.
+  // Across position: mostly the listing's place in the click order, which spreads out the many listings with
+  // similar counts, plus a share of the count itself (log scale) so a clear leader still stands apart.
   const order = [...chosen].sort((a, b) => score(a) - score(b) || hash(a.slug, 6) - hash(b.slug, 6));
   const spots: (Spot & { tx: number; lo: number; hi: number })[] = chosen.map((listing) => {
     const [lo, hi] = band[listing.pricing];
     const byCount = (Math.log(score(listing)) - low) / span;
     const byPlace = order.indexOf(listing) / Math.max(1, order.length - 1);
-    const tx = LEFT + (0.5 * byCount + 0.5 * byPlace) * (RIGHT - LEFT);
+    const tx = LEFT + (0.3 * byCount + 0.7 * byPlace) * (RIGHT - LEFT);
     return { listing, label: label(listing), tx, lo, hi, x: tx, y: lo + hash(listing.slug, 5) * (hi - lo) };
   });
 
