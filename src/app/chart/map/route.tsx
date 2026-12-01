@@ -12,7 +12,7 @@ const H = 1800;
 const CX = W / 2;
 const CY = 980;
 const AVATAR = 116;
-const SHOWN = 44;
+const SHOWN = 40;
 const INK = "#0e1012";
 const GREEN = "#12a150";
 
@@ -88,19 +88,24 @@ export async function GET() {
   const span = Math.max(...logs) - low || 1;
 
   // Price sets the band: free below the line, part-paid just above it, paid-only at the top.
-  const band = { free: [CY + 130, H - 250], freemium: [600, CY - 110], paid: [345, 520] } as const;
+  const band = { free: [CY + 135, H - 300], freemium: [540, CY - 120], paid: [390, 600] } as const;
   const LEFT = 150;
   const RIGHT = W - 150;
+  // Across position: half from the click count itself (log scale, so one runaway leader doesn't flatten the rest)
+  // and half from the listing's place in the order, which spreads out the many listings with similar counts.
+  const order = [...chosen].sort((a, b) => score(a) - score(b) || hash(a.slug, 6) - hash(b.slug, 6));
   const spots: (Spot & { tx: number; lo: number; hi: number })[] = chosen.map((listing) => {
     const [lo, hi] = band[listing.pricing];
-    const tx = LEFT + ((Math.log(score(listing)) - low) / span) * (RIGHT - LEFT);
-    return { listing, label: label(listing), tx, lo, hi, x: tx + (hash(listing.slug, 4) - 0.5) * 30, y: lo + hash(listing.slug, 5) * (hi - lo) };
+    const byCount = (Math.log(score(listing)) - low) / span;
+    const byPlace = order.indexOf(listing) / Math.max(1, order.length - 1);
+    const tx = LEFT + (0.5 * byCount + 0.5 * byPlace) * (RIGHT - LEFT);
+    return { listing, label: label(listing), tx, lo, hi, x: tx, y: lo + hash(listing.slug, 5) * (hi - lo) };
   });
 
   // Nudge overlapping logos apart, mostly up and down so the across position stays true to the data.
-  const SX = 178;
-  const SY = 172;
-  for (let step = 0; step < 400; step++) {
+  const SX = 172;
+  const SY = 158;
+  for (let step = 0; step < 600; step++) {
     for (let i = 0; i < spots.length; i++) {
       for (let j = i + 1; j < spots.length; j++) {
         const a = spots[i];
@@ -110,7 +115,7 @@ export async function GET() {
         const ox = SX - Math.abs(dx);
         const oy = SY - Math.abs(dy);
         if (ox <= 0 || oy <= 0) continue;
-        if (oy / SY < (ox / SX) * 1.6) {
+        if (oy / SY < (ox / SX) * 1.3) {
           const push = (oy / 2) * 0.5 * (dy >= 0 ? 1 : -1);
           a.y -= push;
           b.y += push;
@@ -122,7 +127,7 @@ export async function GET() {
       }
     }
     for (const s of spots) {
-      s.x += (s.tx - s.x) * 0.04;
+      if (step < 450) s.x += (s.tx - s.x) * 0.015; // the last passes only separate, so no two logos end up stacked
       s.x = Math.min(RIGHT, Math.max(LEFT, s.x));
       s.y = Math.min(s.hi, Math.max(s.lo, s.y));
     }
