@@ -99,12 +99,19 @@ export async function GET(request: Request) {
   const low = Math.min(...logs);
   const span = Math.max(...logs) - low || 1;
 
-  // Price sets the band: free below the line, part-paid just above it, paid-only at the top.
+  // Price sets one of three bands. The site doesn't hold prices as numbers, so there is no dollar scale:
+  // height within a band only keeps logos apart and means nothing.
+  const DIVIDE = 665;
   const band = {
     free: [CY + 125, H - 290],
-    freemium: [520, CY - 115],
-    paid: [380, 640],
+    freemium: [DIVIDE + 70, CY - 115],
+    paid: [380, DIVIDE - 85],
   } as const;
+  const bands = [
+    { name: "PAID", middle: (330 + DIVIDE) / 2 },
+    { name: "FREE + PAID TIERS", middle: (DIVIDE + CY) / 2 },
+    { name: "FREE", middle: (CY + H - 190) / 2 },
+  ];
   const LEFT = 150;
   const RIGHT = W - 150;
   // Across position: mostly the follower count itself on a log scale, since followings run from hundreds to
@@ -263,14 +270,43 @@ export async function GET(request: Request) {
             stroke={INK}
             strokeWidth={3}
           />
+          <line
+            x1={70}
+            y1={DIVIDE}
+            x2={W - 70}
+            y2={DIVIDE}
+            stroke="#9aa3ad"
+            strokeWidth={2}
+            strokeDasharray="4 12"
+          />
           <path
-            d={`M${W - 70} ${CY} l-22 -12 v24 Z M70 ${CY} l22 -12 v24 Z M${CX} 270 l-12 22 h24 Z M${CX} ${H - 130} l-12 -22 h24 Z`}
+            d={`M${W - 70} ${CY} l-22 -12 v24 Z M70 ${CY} l22 -12 v24 Z`}
             fill={INK}
           />
         </svg>
 
-        <div style={{ ...axis, left: CX + 26, top: 262 }}>Paid</div>
-        <div style={{ ...axis, left: CX + 26, top: H - 178 }}>Free</div>
+        {bands.map((b) => (
+          <div
+            key={b.name}
+            style={{
+              position: "absolute",
+              left: 46 - 200,
+              top: b.middle - 20,
+              width: 400,
+              height: 40,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontFamily: "Archivo",
+              fontSize: 24,
+              letterSpacing: 2,
+              color: "#5b6570",
+              transform: "rotate(-90deg)",
+            }}
+          >
+            {b.name}
+          </div>
+        ))}
         <div style={{ ...axis, left: 84, top: CY + 14 }}>Smaller following</div>
         <div style={{ ...axis, right: 84, top: CY + 14 }}>Bigger following</div>
 
@@ -354,8 +390,8 @@ export async function GET(request: Request) {
             color: "#5b6570",
           }}
         >
-          Across: followers on X. Up: price. Not a ranking of results. Green
-          ring = Certified Grinner. 18+ only.
+          Across: followers on X. Up: three price groups, not a dollar scale.
+          Green ring = Certified Grinner. 18+ only.
         </div>
         <div
           style={{
