@@ -103,7 +103,7 @@ export async function GET(request: Request) {
   // height within a band only keeps logos apart and means nothing.
   const DIVIDE = 665;
   const band = {
-    free: [CY + 125, H - 290],
+    free: [CY + 160, H - 290],
     freemium: [DIVIDE + 70, CY - 115],
     paid: [380, DIVIDE - 85],
   } as const;
@@ -136,6 +136,30 @@ export async function GET(request: Request) {
       };
     },
   );
+
+  // Guide marks along the follower axis, placed with the same rule as the logos so they line up with them.
+  const sorted = order.map(score);
+  const across = (followers: number) => {
+    const byCount = (Math.log(followers) - low) / span;
+    const below = sorted.filter((n) => n < followers).length;
+    return (
+      LEFT +
+      (0.6 * byCount + 0.4 * (below / Math.max(1, sorted.length - 1))) *
+        (RIGHT - LEFT)
+    );
+  };
+  const short = (n: number) =>
+    n >= 1e6 ? `${n / 1e6}M` : n >= 1e3 ? `${n / 1e3}K` : String(n);
+  const ticks: { x: number; text: string }[] = [];
+  for (const n of [
+    100, 1e3, 1e4, 1e5, 1e6, 500, 5e3, 5e4, 5e5, 250, 2500, 25e3, 25e4,
+  ]) {
+    if (n < sorted[0] || n > sorted[sorted.length - 1]) continue;
+    const x = across(n);
+    // Round numbers first; in-between ones only where there's room.
+    if (ticks.every((t) => Math.abs(t.x - x) > 150))
+      ticks.push({ x, text: short(n) });
+  }
 
   // Nudge overlapping logos apart, mostly up and down so the across position stays true to the data.
   const SX = everyone ? 64 : 152;
@@ -307,8 +331,39 @@ export async function GET(request: Request) {
             {b.name}
           </div>
         ))}
-        <div style={{ ...axis, left: 84, top: CY + 14 }}>Smaller following</div>
-        <div style={{ ...axis, right: 84, top: CY + 14 }}>Bigger following</div>
+        {ticks.map((t) => (
+          <div
+            key={t.text}
+            style={{
+              position: "absolute",
+              left: t.x - 60,
+              top: CY - 9,
+              width: 120,
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              gap: 4,
+            }}
+          >
+            <div style={{ width: 3, height: 18, backgroundColor: INK }} />
+            <div
+              style={{
+                display: "flex",
+                fontFamily: "Archivo",
+                fontSize: 24,
+                color: INK,
+              }}
+            >
+              {t.text}
+            </div>
+          </div>
+        ))}
+        <div style={{ ...axis, fontSize: 28, left: 84, top: CY + 52 }}>
+          Fewer followers
+        </div>
+        <div style={{ ...axis, fontSize: 28, right: 84, top: CY + 52 }}>
+          More followers
+        </div>
 
         <div style={{ ...corner, left: 84, top: 268 }}>
           PREMIUM, UNDER THE RADAR
@@ -390,8 +445,8 @@ export async function GET(request: Request) {
             color: "#5b6570",
           }}
         >
-          Across: followers on X. Up: three price groups, not a dollar scale.
-          Green ring = Certified Grinner. 18+ only.
+          Across: followers on X, with rough guide marks. Up: three price
+          groups, not a dollar scale. Green ring = Certified Grinner. 18+ only.
         </div>
         <div
           style={{
