@@ -120,13 +120,8 @@ update listings set attributes = jsonb_set(attributes, '{country}', '"US"') wher
 update listing_links set url = 'https://x.com/BlaisrBets' where listing_id = (select id from listings where slug = 'blaisrbets') and url = 'https://x.com/GoatFantasyNews';
 update listing_links set url = 'https://rotogrinders.com' where listing_id = (select id from listings where slug = 'rotogrinders') and platform = 'Website' and url = 'https://x.com/RotoGrinders';
 update listing_links set url = 'https://x.com/RotoWire' where listing_id = (select id from listings where slug = 'rotowire') and url = 'https://x.com/RotoWire/photo';
--- An X link that only repeats the website, and an X account that no longer exists.
-delete from listing_links where listing_id = (select id from listings where slug = 'bankrollszn-51c6') and platform = 'X' and url = 'https://bankrollszn.com';
-delete from listing_links where listing_id = (select id from listings where slug = 'bullsbetto-c970') and url like 'https://x.com/darealchooks%';
 -- Share-tracking tails (owners' own utm tags are left alone).
 update listing_links set url = regexp_replace(url, '\?.*$', '') where url ~ '^https://open\.spotify\.com/.*\?si=' or url ~* '^https://(www\.)?(x|twitter)\.com/[^?]+\?s=[0-9]+' or url ~ '^https://www\.instagram\.com/[^?]+\?.*(utm_source=qr|hl=en|igsh)';
--- The same link listed twice on one page.
-delete from listing_links a using listing_links b where a.listing_id = b.listing_id and a.url = b.url and a.platform = b.platform and (a.sort_order, a.id) > (b.sort_order, b.id);
 -- Missing X accounts, confirmed by the site or channel named on the profile.
 insert into listing_links (listing_id, platform, url, sort_order) select l.id, 'X', 'https://x.com/FotMob', 1 from listings l where l.slug = 'fotmob' and not exists (select 1 from listing_links k where k.listing_id = l.id and k.url ~* '(//|www[.])(x|twitter)[.]com/');
 insert into listing_links (listing_id, platform, url, sort_order) select l.id, 'X', 'https://x.com/DocsSports', 1 from listings l where l.slug = 'docs-sports' and not exists (select 1 from listing_links k where k.listing_id = l.id and k.url ~* '(//|www[.])(x|twitter)[.]com/');
