@@ -72,12 +72,32 @@ export function platformOf(address: string): string {
   return "Website";
 }
 
+/** Other names people type for the sports on the site. */
+const SPORT_ALIASES: Record<string, string> = {
+  "college football": "ncaaf",
+  cfb: "ncaaf",
+  "college basketball": "ncaab",
+  cbb: "ncaab",
+  mma: "ufc",
+  epl: "soccer",
+  "premier league": "soccer",
+  f1: "motorsport",
+  "formula 1": "motorsport",
+  nascar: "motorsport",
+  "horse racing": "racing",
+  hockey: "nhl",
+  "ice hockey": "nhl",
+  baseball: "mlb",
+  "rugby league": "nrl",
+};
+
 /** Matches typed sports ("AFL, NBA") against the sports that exist. */
 export function matchSports(typed: string, known: { slug: string; name: string }[]) {
   const wanted = typed
     .split(/[,/&;]|\band\b/i)
     .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((part) => (Object.hasOwn(SPORT_ALIASES, part) ? SPORT_ALIASES[part] : part));
   const matches = (s: { slug: string; name: string }, w: string) => w === s.slug.toLowerCase() || w === s.name.toLowerCase();
   return {
     slugs: known.filter((s) => wanted.some((w) => matches(s, w))).map((s) => s.slug),
