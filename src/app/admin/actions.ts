@@ -6,6 +6,7 @@ import { refreshFeeds } from "@/lib/feeds";
 import { isConfigured, requireAdmin, serverClient } from "@/lib/supabase";
 import { combineFeatures } from "@/lib/features";
 import { COUNTRIES } from "@/lib/countries";
+import { cleanText, cleanUrl, listingChanges, LISTING_TYPES, matchSports, platformOf, sameAddress, type ListingRow } from "@/lib/listing-update";
 
 // Two images can be sent in one save, and the host caps a request at about 4.5 MB.
 const MAX_IMAGE_BYTES = 1.5 * 1024 * 1024;
@@ -430,6 +431,78 @@ export async function deleteSpotlight(form: FormData) {
 
 /* --------------------------- Submissions -------------------------- */
 
+/** Puts the ticked changes from an owner's update onto their listing, then opens it. Always ends in a redirect. */
+async function applyListingUpdate(
+  supabase: Awaited<ReturnType<typeof serverClient>>,
+  submissionId: string,
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  payload: Record<string, any>,
+  ticked: string[],
+): Promise<never> {
+  const back = (message: string): never => redirect(`/admin/submissions?error=${encodeURIComponent(message)}`);
+  const [target, sports] = await Promise.all([
+    supabase.from("listings").select("*, listing_links(id, platform, url, sort_order)").eq("slug", String(payload.listing_slug ?? "")).maybeSingle(),
+    supabase.from("sports").select("slug, name"),
+  ]);
+  if (target.error || sports.error) back(`Couldn't load the listing: ${(target.error ?? sports.error)!.message}`);
+  if (!target.data) back("That listing no longer exists, or its web address has changed since the update was sent.");
+  const listing = target.data as ListingRow;
+  // Worked out again here, so only changes that are really in the update can be applied.
+  const chosen = listingChanges(payload, listing, sports.data ?? []).changes.filter((c) => ticked.includes(c.key));
+  const editUrl = `/admin/listings/${listing.id}`;
+  const problems: string[] = [];
+
+  if (chosen.length) {
+    const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    const attributes = { ...(listing.attributes ?? {}) };
+    for (const change of chosen) {
+      Object.assign(row, change.columns);
+      if (change.country) attributes.country = change.country;
+      else if (change.country === "") delete attributes.country;
+      if (change.link?.action !== "replace") continue;
+      const { from, url } = change.link;
+      if (listing.website_url && sameAddress(listing.website_url, from)) row.website_url = url;
+      // A replaced channel or show is also where the latest episodes come from.
+      if (attributes.feed_url && sameAddress(String(attributes.feed_url), from)) {
+        attributes.feed_url = url;
+        delete attributes.feed_resolved;
+        delete attributes.feed_error;
+      }
+    }
+    if (JSON.stringify(attributes) !== JSON.stringify(listing.attributes ?? {})) row.attributes = attributes;
+    const saved = await supabase.from("listings").update(row).eq("id", listing.id).select("id").single();
+    if (saved.error) back(`Nothing was changed: ${saved.error.message}`);
+
+    let order = Math.max(-1, ...listing.listing_links.map((l) => l.sort_order));
+    for (const { link } of chosen) {
+      if (!link) continue;
+      const { error } =
+        link.action === "add"
+          ? await supabase.from("listing_links").insert({ listing_id: listing.id, platform: link.platform, url: link.url, sort_order: ++order })
+          : link.action === "replace"
+            ? await supabase.from("listing_links").update({ url: link.url }).eq("id", link.id)
+            : await supabase.from("listing_links").delete().eq("id", link.id);
+      if (error) problems.push(`${link.url}: ${error.message}`);
+      if (link.action !== "replace") continue;
+      // The main button follows the address it pointed to, unless it's a referral link.
+      const buttons = await supabase.from("affiliate_links").select("id, destination_url, is_affiliate").eq("listing_id", listing.id).eq("is_active", true);
+      for (const button of buttons.data ?? []) {
+        if (!sameAddress(button.destination_url, link.from)) continue;
+        if (button.is_affiliate) problems.push("The main button is a referral link, so it still points to the old address.");
+        else {
+          const moved = await supabase.from("affiliate_links").update({ destination_url: link.url }).eq("id", button.id);
+          if (moved.error) problems.push(`Main button: ${moved.error.message}`);
+        }
+      }
+    }
+  }
+
+  await supabase.from("submissions").update({ status: "approved" }).eq("id", submissionId);
+  revalidatePath("/", "layout");
+  if (problems.length) redirect(`${editUrl}?error=${encodeURIComponent(`Update applied, but check these: ${problems.join(" ")}`)}`);
+  redirect(chosen.length ? `${editUrl}?saved=1` : editUrl);
+}
+
 export async function reviewSubmission(form: FormData) {
   const { supabase, isAdmin } = await requireAdmin();
   if (!isAdmin) redirect("/admin");
@@ -450,30 +523,20 @@ export async function reviewSubmission(form: FormData) {
   }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const payload = (submission?.payload ?? {}) as any;
-  // An owner's update: open the listing it's about. Nothing is changed automatically.
-  if (payload.request === "update") {
-    const target = await supabase.from("listings").select("id").eq("slug", String(payload.listing_slug ?? "")).maybeSingle();
-    await supabase.from("submissions").update({ status: "approved" }).eq("id", id);
-    redirect(target.data?.id ? `/admin/listings/${target.data.id}` : "/admin/submissions");
-  }
+  // An owner's update: put the changes the admin left ticked onto the listing.
+  if (payload.request === "update") await applyListingUpdate(supabase, id, payload, form.getAll("apply").map(String));
   const name = String(payload.name ?? "").trim();
   if (!name) redirect("/admin/submissions");
-  const allowed = ["tipster", "tool", "podcast", "youtube", "creator", "news", "community"];
-  const type: string = allowed.includes(payload.type) ? payload.type : "creator";
+  const type: string = LISTING_TYPES.includes(payload.type) ? payload.type : "creator";
 
-  // Everything in a suggestion was typed by a member of the public. Each value is checked and trimmed here before it goes
+  // Everything in a suggestion was typed by a member of the public. Each value is checked and trimmed before it goes
   // into the draft, and links are only kept when they are plain web addresses.
-  const str = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
-  const web = (value: unknown) => (typeof value === "string" && /^https?:\/\/\S+\.\S+$/i.test(value.trim()) ? value.trim().slice(0, 500) : "");
+  const str = cleanText;
+  const web = cleanUrl;
   const website = web(payload.url);
 
-  // Sports: match what they typed ("AFL, NBA") against the sports that exist.
   const { data: knownSports } = await supabase.from("sports").select("slug, name");
-  const wanted = str(payload.sports, 200)
-    .split(/[,/&;]|\band\b/i)
-    .map((part) => part.trim().toLowerCase())
-    .filter(Boolean);
-  const sports = (knownSports ?? []).filter((s) => wanted.includes(s.slug.toLowerCase()) || wanted.includes(s.name.toLowerCase())).map((s) => s.slug);
+  const sports = matchSports(str(payload.sports, 200), knownSports ?? []).slugs;
 
   const youtube = web(payload.youtube_url);
   const podcast = web(payload.podcast_url);
@@ -512,22 +575,6 @@ export async function reviewSubmission(form: FormData) {
   if (created.error || !created.data) redirect(`/admin/submissions?error=${encodeURIComponent(created.error?.message ?? "Couldn't create the draft.")}`);
 
   // Their links, named by where they point.
-  const platformOf = (address: string) => {
-    const host = new URL(address).hostname.replace(/^www\./, "");
-    if (/(^|\.)x\.com$|(^|\.)twitter\.com$/.test(host)) return "X";
-    if (/youtube\.com$|youtu\.be$/.test(host)) return "YouTube";
-    if (/spotify\.com$/.test(host)) return "Spotify";
-    if (/podcasts\.apple\.com$/.test(host)) return "Apple Podcasts";
-    if (/instagram\.com$/.test(host)) return "Instagram";
-    if (/tiktok\.com$/.test(host)) return "TikTok";
-    if (/discord\.(gg|com)$/.test(host)) return "Discord";
-    if (/^t\.me$|telegram\.(me|org)$/.test(host)) return "Telegram";
-    if (/facebook\.com$/.test(host)) return "Facebook";
-    if (/twitch\.tv$/.test(host)) return "Twitch";
-    if (/substack\.com$/.test(host)) return "Substack";
-    if (/patreon\.com$/.test(host)) return "Patreon";
-    return "Website";
-  };
   const others = Array.isArray(payload.other_links) ? payload.other_links.map(web).filter(Boolean).slice(0, 5) : [];
   const addresses = [...new Set([website, web(payload.x_url), youtube, podcast, ...others].filter(Boolean))];
   if (addresses.length) {
