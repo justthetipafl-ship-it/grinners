@@ -1,10 +1,11 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
+import { revalidatePath, updateTag } from "next/cache";
 import { redirect } from "next/navigation";
 import { refreshFeeds } from "@/lib/feeds";
 import { isConfigured, requireAdmin, serverClient } from "@/lib/supabase";
 import { combineFeatures } from "@/lib/features";
+import { DIRECTORY_TAG } from "@/lib/cache-tags";
 import { COUNTRIES } from "@/lib/countries";
 import { cleanText, cleanUrl, listingChanges, LISTING_TYPES, matchSports, platformOf, sameAddress, type ListingRow } from "@/lib/listing-update";
 
@@ -178,7 +179,7 @@ export async function saveListing(form: FormData) {
     }
     const extension = (file.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
     const path = `gallery/${listingId}-${Date.now()}-${index}.${extension}`;
-    const upload = await supabase.storage.from("images").upload(path, file, { contentType: file.type });
+    const upload = await supabase.storage.from("images").upload(path, file, { contentType: file.type, cacheControl: IMAGE_CACHE });
     if (upload.error) {
       problems.push(`Gallery: ${file.name} wasn't saved: ${upload.error.message}`);
       continue;
@@ -248,7 +249,7 @@ export async function saveListing(form: FormData) {
     }
     const extension = (file.name.split(".").pop() || "png").toLowerCase().replace(/[^a-z0-9]/g, "");
     const path = `${folder}/${listingId}-${Date.now()}.${extension}`;
-    const upload = await supabase.storage.from("images").upload(path, file, { contentType: file.type });
+    const upload = await supabase.storage.from("images").upload(path, file, { contentType: file.type, cacheControl: IMAGE_CACHE });
     if (upload.error) {
       problems.push(`${label} wasn't saved: ${upload.error.message}`);
       continue;
@@ -261,7 +262,7 @@ export async function saveListing(form: FormData) {
     await supabase.from("listings").update({ cover_url: null }).eq("id", listingId);
   }
 
-  revalidatePath("/", "layout");
+  refreshSite();
   if (problems.length) redirect(`${editUrl}?error=${encodeURIComponent(`Listing saved, but: ${problems.join(" ")}`)}`);
   redirect(`${editUrl}?saved=1`);
 }
@@ -329,7 +330,7 @@ export async function saveTip(form: FormData) {
   const saved = id ? await supabase.from("tips").update(row).eq("id", id) : await supabase.from("tips").insert(row);
   if (saved.error) fail(saved.error.message);
 
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect("/admin/tips?saved=1");
 }
 
@@ -342,7 +343,7 @@ export async function gradeTip(form: FormData) {
     .from("tips")
     .update({ result, settled_at: result === "pending" ? null : new Date().toISOString() })
     .eq("id", text(form, "id"));
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect(error ? `/admin/tips?error=${encodeURIComponent(error.message)}` : "/admin/tips");
 }
 
@@ -386,7 +387,7 @@ export async function saveArticle(form: FormData) {
     fail(saved.error?.code === "23505" ? "Another article already uses that web address (slug)." : `Couldn't save: ${saved.error?.message ?? "unknown error"}`);
   }
 
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect(`/admin/articles/${saved.data!.id}?saved=1`);
 }
 
@@ -416,7 +417,7 @@ export async function saveSpotlight(form: FormData) {
     ? await supabase.from("spotlights").update(row).eq("id", id).select("id").single()
     : await supabase.from("spotlights").insert(row).select("id").single();
   if (saved.error || !saved.data) fail(saved.error?.message ?? "The spotlight wasn't saved.");
-  revalidatePath("/", "layout");
+  refreshSite();
   // Back to the same spotlight, where the preview link is shown.
   redirect(`/admin/spotlights/${saved.data!.id}?saved=1`);
 }
@@ -425,11 +426,20 @@ export async function deleteSpotlight(form: FormData) {
   const { supabase, isAdmin } = await requireAdmin();
   if (!isAdmin) redirect("/admin");
   await supabase.from("spotlights").delete().eq("id", text(form, "id"));
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect("/admin/spotlights");
 }
 
 /* --------------------------- Submissions -------------------------- */
+
+/** Shows a change on the public site straight away: refreshes the saved listings and the pages built from them. */
+function refreshSite() {
+  updateTag(DIRECTORY_TAG);
+  revalidatePath("/", "layout");
+}
+
+/** Every upload gets its own address, so visitors' browsers can keep images for a year. */
+const IMAGE_CACHE = "31536000";
 
 /** Puts the ticked changes from an owner's update onto their listing, then opens it. Always ends in a redirect. */
 async function applyListingUpdate(
@@ -498,7 +508,7 @@ async function applyListingUpdate(
   }
 
   await supabase.from("submissions").update({ status: "approved" }).eq("id", submissionId);
-  revalidatePath("/", "layout");
+  refreshSite();
   if (problems.length) redirect(`${editUrl}?error=${encodeURIComponent(`Update applied, but check these: ${problems.join(" ")}`)}`);
   redirect(chosen.length ? `${editUrl}?saved=1` : editUrl);
 }
@@ -592,7 +602,7 @@ export async function refreshFeedsNow() {
   const { supabase, isAdmin } = await requireAdmin();
   if (!isAdmin) redirect("/admin");
   const summary = await refreshFeeds(supabase);
-  revalidatePath("/", "layout");
+  refreshSite();
   const message =
     summary.checked === 0
       ? "No listings have a feed set yet. Add one on a listing's edit page."
@@ -619,7 +629,7 @@ export async function addTaxonomy(form: FormData) {
   if (table === "categories") row.kind = text(form, "kind") === "article" ? "article" : "tool";
 
   const { error } = await supabase.from(table).insert(row);
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect(error ? `/admin/taxonomy?error=${encodeURIComponent(error.code === "23505" ? `"${name}" already exists.` : error.message)}` : "/admin/taxonomy?saved=1");
 }
 
@@ -629,7 +639,7 @@ export async function deleteTaxonomy(form: FormData) {
   const table = text(form, "table") as (typeof TAXONOMY_TABLES)[number];
   if (!TAXONOMY_TABLES.includes(table)) redirect("/admin/taxonomy");
   const { error } = await supabase.from(table).delete().eq("id", text(form, "id"));
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect(
     error
       ? `/admin/taxonomy?error=${encodeURIComponent(error.code === "23503" ? "That one is in use by tips or articles, so it can't be deleted." : error.message)}`
@@ -669,7 +679,7 @@ export async function deleteListing(form: FormData) {
   const images = [listing!.logo_url, listing!.cover_url, ...galleryUrls].map(storedImagePath).filter((p): p is string => Boolean(p));
   if (images.length) await supabase.storage.from("images").remove(images);
 
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect(`/admin/listings?deleted=${encodeURIComponent(listing!.name)}`);
 }
 
@@ -719,6 +729,6 @@ export async function moveFeatured(form: FormData) {
         : supabase.from("listings").update({ attributes: { ...(row.attributes ?? {}), featured_order: index + 1 } }).eq("id", row.id),
     ),
   );
-  revalidatePath("/", "layout");
+  refreshSite();
   redirect("/admin/featured");
 }

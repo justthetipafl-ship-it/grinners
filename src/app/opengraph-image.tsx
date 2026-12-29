@@ -11,7 +11,7 @@ export const revalidate = 3600;
 /** The homepage's share image. The bottom-left corner is left clear: X can place the page title over it. */
 export default async function Image() {
   const total = (await getListings()).length;
-  // Rounded down to the nearest ten. If the count can't be read, the card goes without a number instead of showing a wrong one.
+  // Rounded down to the nearest ten. A nearly empty directory goes without a number.
   const headline = total >= 10 ? `${Math.floor(total / 10) * 10}+` : "Find yours";
   const lines = total >= 10 ? ["betting and fantasy tools,", "tipsters and creators."] : ["Betting and fantasy tools,", "tipsters and creators."];
   return new ImageResponse(

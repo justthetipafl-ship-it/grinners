@@ -1,6 +1,7 @@
 import { createClient } from "@supabase/supabase-js";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { NextResponse, type NextRequest } from "next/server";
+import { DIRECTORY_TAG } from "@/lib/cache-tags";
 import { refreshFeeds } from "@/lib/feeds";
 
 export const maxDuration = 60;
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
   if (request.headers.get("authorization") !== `Bearer ${cronSecret}`) return NextResponse.json({ ok: false }, { status: 401 });
 
   const summary = await refreshFeeds(createClient(url, secretKey, { auth: { persistSession: false, autoRefreshToken: false } }));
+  revalidateTag(DIRECTORY_TAG, { expire: 0 });
   revalidatePath("/", "layout");
   return NextResponse.json({ ok: true, ...summary });
 }

@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // Names the saved copy of the listings (src/lib/data.ts), so each deployment starts with a fresh one.
+  env: { DATA_VERSION: process.env.VERCEL_DEPLOYMENT_ID ?? process.env.VERCEL_GIT_COMMIT_SHA ?? "local" },
   // Cache Components is left off for now: pages use the simpler per-request model
   // until the database is connected, when caching gets set up deliberately.
   // Lets the admin form upload a logo (the default limit is 1 MB).

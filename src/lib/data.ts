@@ -2,7 +2,10 @@
  * Data access layer. Pages only ever call these functions.
  * With Supabase connected they read the database; without it they read sample content.
  */
+import { unstable_cache } from "next/cache";
+import { cache } from "react";
 import * as sample from "@/data/sample";
+import { DIRECTORY_TAG } from "./cache-tags";
 import { isConfigured, publicClient } from "./supabase";
 import type { Article, ContentItem, Listing, ListingType, PricingModel, Spotlight, Sport, Tip } from "./types";
 
@@ -115,51 +118,83 @@ function toTip(row: any): Tip {
 
 const LISTING_COLUMNS = "*, listing_links(platform, url, sort_order), affiliate_links(slug, label, is_affiliate, is_active)";
 
+/**
+ * Saved copies of the directory. The database plan has a monthly data allowance, and nearly every page needs the
+ * listings, so pages share one copy instead of each fetching their own. It's refreshed hourly, straight away after a
+ * change in admin (see refreshSite), and by every deployment (DATA_VERSION).
+ * A failed fetch throws, so an empty answer is never saved: the last good copy keeps being served, and a deployment
+ * that can't read the listings fails, leaving the current site up.
+ */
+const SAVED = { tags: [DIRECTORY_TAG], revalidate: 3600 };
+const VERSION = process.env.DATA_VERSION ?? "";
+
+const savedSports = unstable_cache(
+  async (): Promise<Sport[]> => {
+    const { data, error } = await publicClient().from("sports").select("slug, name").order("sort_order");
+    if (error) throw new Error(`sports: ${error.message}`);
+    return data ?? [];
+  },
+  ["sports", VERSION],
+  SAVED,
+);
+
+/** Saved in batches, because a single saved entry can't be larger than 2 MB. */
+const LISTING_BATCH = 200;
+const savedListings = unstable_cache(
+  async (batch: number): Promise<Listing[]> => {
+    const { data, error } = await publicClient()
+      .from("listings")
+      .select(LISTING_COLUMNS)
+      .eq("status", "published")
+      // A fixed order, so new listings join the last batch and nothing slips between two.
+      .order("created_at")
+      .order("id")
+      .range(batch * LISTING_BATCH, (batch + 1) * LISTING_BATCH - 1);
+    if (error) throw new Error(`listings: ${error.message}`);
+    return (data ?? []).map(toListing);
+  },
+  ["listings", VERSION],
+  SAVED,
+);
+
+/** Every published listing: featured first in the order set in admin, then by name. Throws if they can't be read. */
+const allListings = cache(async (): Promise<Listing[]> => {
+  const found = new Map<string, Listing>();
+  for (let batch = 0; ; batch++) {
+    const rows = await savedListings(batch);
+    // A deal that ended since the copy was saved is dropped here.
+    for (const row of rows) found.set(row.slug, row.deal?.expires ? { ...row, deal: activeDeal(row.deal) } : row);
+    if (rows.length < LISTING_BATCH) break;
+  }
+  const place = (l: Listing) => (l.isFeatured ? (l.featuredOrder ?? Number.MAX_SAFE_INTEGER - 1) : Number.MAX_SAFE_INTEGER);
+  return [...found.values()].sort((a, b) => place(a) - place(b) || a.name.localeCompare(b.name, "en"));
+});
+
 export async function getSports(): Promise<Sport[]> {
   if (!isConfigured) return sample.sports;
-  const { data, error } = await publicClient().from("sports").select("slug, name").order("sort_order");
-  warn("sports", error);
-  return data ?? [];
+  return savedSports();
 }
 
 export async function getListings(filter: ListingFilter = {}): Promise<Listing[]> {
   const q = filter.q?.trim().toLowerCase();
 
-  if (!isConfigured) {
-    return sample.listings.filter((l) => {
-      if (filter.type && !l.types.includes(filter.type)) return false;
-      if (filter.sport && !l.sports.includes(filter.sport)) return false;
-      if (filter.pricing && l.pricing !== filter.pricing) return false;
-      if (filter.featured && !l.isFeatured) return false;
-      if (filter.category && !(l.categories ?? []).some((c) => categorySlug(c) === filter.category)) return false;
-      if (q) {
-        const haystack = [l.name, l.tagline, l.bio, ...(l.categories ?? []), ...l.sports, ...(l.markets ?? [])].join(" ").toLowerCase();
-        if (!haystack.includes(q)) return false;
-      }
-      return true;
-    });
-  }
+  // Punctuation is ignored in searches.
+  const words = q?.replace(/[^a-z0-9 &'-]/g, " ").trim();
+  if (q && !words) return [];
 
-  let query = publicClient().from("listings").select(LISTING_COLUMNS).eq("status", "published");
-  if (filter.type) query = query.contains("types", [filter.type]);
-  if (filter.sport) query = query.contains("sports", [filter.sport]);
-  if (filter.pricing) query = query.eq("pricing", filter.pricing);
-  if (filter.featured) query = query.eq("is_featured", true);
-  if (q) {
-    // Strip characters that have special meaning in the filter syntax.
-    const safe = q.replace(/[^a-z0-9 &'-]/g, " ").trim();
-    if (!safe) return [];
-    const slugLike = safe.replace(/\s+/g, "-");
-    query = query.or(`name.ilike.%${safe}%,tagline.ilike.%${safe}%,bio.ilike.%${safe}%,category.ilike.%${safe}%,attributes->>categories.ilike.%${safe}%,sports.cs.{${slugLike}}`);
-  }
-  const { data, error } = filter.featured
-    ? await query.order("updated_at", { ascending: false })
-    : await query.order("is_featured", { ascending: false }).order("name");
-  warn("listings", error);
-  // Featured listings lead, in the order set under Admin > Featured order. Everything else keeps the query's order.
-  const place = (l: Listing) => (l.isFeatured ? (l.featuredOrder ?? Number.MAX_SAFE_INTEGER - 1) : Number.MAX_SAFE_INTEGER);
-  const listings = (data ?? []).map(toListing).sort((a, b) => place(a) - place(b));
-  return filter.category ? listings.filter((l) => (l.categories ?? []).some((c) => categorySlug(c) === filter.category)) : listings;
+  const listings = isConfigured ? await allListings() : sample.listings;
+  return listings.filter((l) => {
+    if (filter.type && !l.types.includes(filter.type)) return false;
+    if (filter.sport && !l.sports.includes(filter.sport)) return false;
+    if (filter.pricing && l.pricing !== filter.pricing) return false;
+    if (filter.featured && !l.isFeatured) return false;
+    if (filter.category && !(l.categories ?? []).some((c) => categorySlug(c) === filter.category)) return false;
+    if (words) {
+      const matches = [l.name, l.tagline, l.bio, ...(l.categories ?? [])].some((text) => text?.toLowerCase().includes(words));
+      if (!matches && !l.sports.includes(words.replace(/\s+/g, "-"))) return false;
+    }
+    return true;
+  });
 }
 
 /**
@@ -169,17 +204,13 @@ export async function getListings(filter: ListingFilter = {}): Promise<Listing[]
  */
 export async function getPopularListings(type: ListingType, limit = 3): Promise<Listing[] | null> {
   if (!isConfigured) return null;
-  const supabase = publicClient();
-  const ranked = await supabase.rpc("popular_listing_ids", { p_type: type, p_days: 30, p_limit: limit });
+  const ranked = await publicClient().rpc("popular_listing_ids", { p_type: type, p_days: 30, p_limit: limit });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const ids: string[] = ranked.error ? [] : (ranked.data ?? []).map((r: any) => r.listing_id);
   if (ids.length < limit) return null;
-  const { data, error } = await supabase.from("listings").select(LISTING_COLUMNS).eq("status", "published").in("id", ids);
-  warn("popular listings", error);
-  if (!data || data.length < limit) return null;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const byId = new Map(data.map((row: any) => [row.id, row]));
-  return ids.flatMap((id) => (byId.has(id) ? [toListing(byId.get(id))] : []));
+  const byId = new Map((await getListings()).map((l) => [l.id, l]));
+  const popular = ids.flatMap((id) => byId.get(id) ?? []);
+  return popular.length < limit ? null : popular;
 }
 
 /** Ids of the most-clicked listings of one type over 30 days, best first. Empty when there isn't enough click data. */
@@ -211,11 +242,9 @@ export async function getSimilarListings(listing: Listing, limit = 3): Promise<L
     .map((entry) => entry.other);
 }
 
+/** One published listing. */
 export async function getListing(slug: string): Promise<Listing | undefined> {
-  if (!isConfigured) return sample.listings.find((l) => l.slug === slug);
-  const { data, error } = await publicClient().from("listings").select(LISTING_COLUMNS).eq("status", "published").eq("slug", slug).maybeSingle();
-  warn("listing", error);
-  return data ? toListing(data) : undefined;
+  return (isConfigured ? await allListings() : sample.listings).find((l) => l.slug === slug);
 }
 
 export async function getTips(filter: { sport?: string; listingSlug?: string } = {}): Promise<Tip[]> {
